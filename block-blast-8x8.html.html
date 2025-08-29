@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Block Blast 8×8 (Mobile)</title>
+  <style>
+    :root{
+      --bg1:#0f0c29;
+      --bg2:#302b63;
+      --bg3:#24243e;
+      --board-bg:#0b0b0f;
+      --grid:#202035;
+      --text:#f5f5f7;
+      --accent:#ffd166;
+    }
+    *{box-sizing:border-box; -webkit-tap-highlight-color: transparent;}
+    html,body{
+      margin:0; padding:0; height:100%; width:100%;
+      background: linear-gradient(135deg,var(--bg1),var(--bg2),var(--bg3));
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      color: var(--text);
+      overflow:hidden;
+    }
+    .wrap{
+      display:flex; flex-direction:column; align-items:center; justify-content:flex-start;
+      height:100%; width:100%; padding: 10px 10px 0 10px;
+      gap:10px;
+    }
+    header{
+      width:100%; display:flex; align-items:center; justify-content:space-between;
+      padding:6px 10px;
+    }
+    .title{font-weight:700; letter-spacing:.5px;}
+    .score{
+      font-size:18px; font-weight:700; padding:6px 10px; border-radius:10px;
+      background: rgba(255,255,255,.08);
+      box-shadow: inset 0 0 0 1px rgba(255,255,255,.08);
+    }
+    .btn{
+      border:none; padding:8px 12px; border-radius:10px; font-weight:700; color:#0b0b0f;
+      background: var(--accent); box-shadow: 0 6px 14px rgba(0,0,0,.25);
+    }
+    .area{
+      width:100%; display:flex; flex-direction:column; align-items:center; gap:10px;
+    }
+    /* Responsive canvas sizing */
+    #boardCanvas{
+      width: min(92vw, 520px);
+      aspect-ratio: 1 / 1; /* keeps it square */
+      border-radius:14px;
+      background: radial-gradient(120% 120% at 50% 30%, #141427, #0b0b12 60%);
+      box-shadow: inset 0 0 0 2px rgba(255,255,255,.06), 0 10px 30px rgba(0,0,0,.35);
+      touch-action:none;
+      display:block;
+    }
+    .tray{
+      width:min(92vw,520px);
+      display:flex; align-items:center; justify-content:space-between; gap:10px;
+      padding:10px 6px 16px 6px;
+      background: rgba(0,0,0,.15);
+      border-radius:14px;
+      box-shadow: inset 0 0 0 1px rgba(255,255,255,.06);
+    }
+    .pieceSlot{
+      flex:1; display:flex; align-items:center; justify-content:center;
+      min-height:92px; /* space for piece preview */
+      border-radius:12px;
+      background: rgba(255,255,255,.03);
+      position:relative;
+      overflow:visible;
+    }
+    .hint{
+      font-size:12px; opacity:.75; margin-top:-6px;
+    }
+    .toast{
+      position:fixed; left:50%; top:14%;
+      transform: translateX(-50%) translateY(-10px);
+      background: rgba(0,0,0,.55);
+      color:#fff; padding:8px 14px; border-radius:10px; font-weight:700;
+      opacity:0; transition:opacity .18s, transform .18s;
+      pointer-events:none; z-index:10;
+    }
+    .toast.show{ opacity:1; transform: translateX(-50%) translateY(0); }
+    .modal{
+      position:fixed; inset:0; display:none; align-items:center; justify-content:center;
+      background: rgba(0,0,0,.45);
+      z-index:20;
+    }
+    .modalContent{
+      background:#11141f; padding:16px; border-radius:14px; width:85vw; max-width:420px;
+      text-align:center; box-shadow: 0 12px 30px rgba(0,0,0,.4);
+    }
+    .badge{ display:inline-block; padding:4px 8px; background: rgba(255,255,255,.08); border-radius:10px; margin:6px 0;}
+    canvas{ image-rendering: pixelated; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="title">🧩 Block Blast 8×8</div>
+      <div class="score" id="scoreEl">Score: 0</div>
+      <button class="btn" id="resetBtn">Reset</button>
+    </header>
+
+    <div class="area">
+      <canvas id="boardCanvas"></canvas>
+      <div class="hint">Drag a piece onto the board. Fill rows/columns for combo points!</div>
+      <div class="tray" id="tray">
+        <div class="pieceSlot"><canvas width="120" height="90" class="pieceCanvas"></canvas></div>
+        <div class="pieceSlot"><canvas width="120" height="90" class="pieceCanvas"></canvas></div>
+        <div class="pieceSlot"><canvas width="120" height="90" class="pieceCanvas"></canvas></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast">Combo!</div>
+
+  <div class="modal" id="gameOverModal" role="dialog" aria-modal="true">
+    <div class="modalContent">
+      <h2>Game Over</h2>
+      <p>Your final score:</p>
+      <div class="badge" id="finalScore">0</div><br/>
+      <button class="btn" id="againBtn">Play Again</button>
+    </div>
+  </div>
+
+  <script>
+    // ======= Helpers & Setup =======
+    const boardSize = 8;
+    let cellSize; // computed based on canvas size
+    const boardCanvas = document.getElementById('boardCanvas');
+    const ctx = boardCanvas.getContext('2d');
+    const scoreEl = document.getElementById('scoreEl');
+    const tray = document.getElementById('tray');
+    const pieceCanvases = Array.from(document.querySelectorAll('.pieceCanvas'));
+    const toast = document.getElementById('toast');
+    const gameOverModal = document.getElementById('gameOverModal');
+    const finalScoreEl = document.getElementById('finalScore');
+    const resetBtn = document.getElementById('resetBtn');
+    const againBtn = document.getElementById('againBtn');
+
+    // Prevent scrolling while dragging on mobile
+    ['touchmove','touchstart','touchend'].forEach(evt=>{
+      document.addEventListener(evt, e=>{
+        if(e.target === boardCanvas) e.preventDefault();
+      }, { passive:false });
+    });
+
+    // Dynamic resize
+    function resizeBoard(){
+      const cssW = boardCanvas.clientWidth;
+      boardCanvas.width = cssW * devicePixelRatio;
+      boardCanvas.height = cssW * devicePixelRatio;
+      ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);
+      cellSize = boardCanvas.clientWidth / boardSize;
+      drawBoard();
+    }
+    window.addEventListener('resize', resizeBoard);
+
+    // ======= Game State =======
+    let board; // 2D array storing 0 or color string
+    let pieces = []; // 3 pieces available
+    let score = 0;
+
+    // Piece definitions (no rotations, Block Blast style)
+    // Each piece is defined by a set of [x,y] cells with 0,0 top-left of its bounding box
+    const palettes = [
+      ['#ff6b6b','#ff8787','#ffc9c9'],
+      ['#4dabf7','#74c0fc','#a5d8ff'],
+      ['#51cf66','#69db7c','#b2f2bb'],
+      ['#ffd43b','#ffe066','#fff3bf'],
+      ['#845ef7','#9775fa','#d0bfff'],
+      ['#f06595','#faa2c1','#ffc9de']
+    ];
+
+    const SHAPES = [
+      [[0,0]], // single
+      [[0,0],[1,0]], // 2 line
+      [[0,0],[0,1]], // 2 vertical
+      [[0,0],[1,0],[0,1],[1,1]], // 2x2 square
+      [[0,0],[1,0],[2,0]], // 3 line horiz
+      [[0,0],[0,1],[0,2]], // 3 line vert
+      [[0,0],[1,0],[0,1]], // L small
+      [[0,0],[1,0],[2,0],[0,1]], // L 3+1
+      [[0,0],[1,0],[2,0],[1,1]], // T
+      [[0,0],[1,0],[1,1],[2,1]], // Z
+      [[1,0],[0,1],[1,1],[2,1]], // small T centered
+      [[0,0],[1,0],[2,0],[3,0]], // 4 line
+      [[0,0],[0,1],[0,2],[0,3]], // 4 vertical
+      [[0,0],[1,0],[0,1],[0,2]], // L tall
+      [[0,0],[1,0],[2,0],[2,1]], // L corner
+      [[0,0],[1,0],[1,1]] // corner 3
+    ];
+
+    function randInt(n){ return Math.floor(Math.random()*n); }
+    function randomColor(){
+      const p = palettes[randInt(palettes.length)];
+      return p[randInt(p.length)];
+    }
+
+    function makePiece(){
+      const shape = SHAPES[randInt(SHAPES.length)].map(([x,y])=>({x,y}));
+      const color = randomColor();
+      // compute width/height
+      const w = Math.max(...shape.map(c=>c.x)) + 1;
+      const h = Math.max(...shape.map(c=>c.y)) + 1;
+      return { cells:shape, w, h, color };
+    }
+
+    function newTray(){
+      pieces = [makePiece(), makePiece(), makePiece()];
+      drawTray();
+    }
+
+    function reset(){
+      board = Array.from({length:boardSize}, ()=> Array(boardSize).fill(0));
+      score = 0;
+      updateScore(0);
+      newTray();
+      drawBoard();
+      hideGameOver();
+    }
+
+    // ======= Rendering =======
+    function drawBoard(highlight=null){
+      // background grid
+      ctx.clearRect(0,0,boardCanvas.width, boardCanvas.height);
+      ctx.fillStyle = '#0e0e1b';
+      ctx.fillRect(0,0,boardCanvas.clientWidth,boardCanvas.clientWidth);
+
+      // grid lines
+      ctx.strokeStyle = 'rgba(255,255,255,.06)';
+      ctx.lineWidth = 1;
+      for (let i=0;i<=boardSize;i++){
+        const p = i*cellSize;
+        ctx.beginPath(); ctx.moveTo(0,p); ctx.lineTo(boardCanvas.clientWidth,p); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(p,0); ctx.lineTo(p,boardCanvas.clientWidth); ctx.stroke();
+      }
+
+      // filled cells
+      for (let y=0;y<boardSize;y++){
+        for (let x=0;x<boardSize;x++){
+          const val = board[y][x];
+          if(val){
+            drawCell(x,y,val);
+          }
+        }
+      }
+
+      // highlight (preview) placement
+      if (highlight){
+        const {x0,y0,cells,valid,color} = highlight;
+        cells.forEach(({x,y})=>{
+          const gx = x0 + x, gy = y0 + y;
+          if(gx>=0 && gy>=0 && gx<boardSize && gy<boardSize){
+            ctx.save();
+            ctx.globalAlpha = valid ? 0.6 : 0.35;
+            drawCell(gx,gy, valid ? color : '#ff6b6b', true);
+            ctx.restore();
+          }
+        });
+      }
+    }
+
+    function drawCell(x,y,color,ghost=false){
+      const px = x*cellSize, py = y*cellSize, pad = cellSize*0.08;
+      const w = cellSize - pad*2;
+      const h = cellSize - pad*2;
+      // Base
+      const r = Math.max(4, cellSize*0.15);
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      roundedRect(ctx, px+pad, py+pad, w, h, r);
+      ctx.fill();
+
+      // Gloss
+      const grad = ctx.createLinearGradient(px,py,px,py+h);
+      grad.addColorStop(0,'rgba(255,255,255,.35)');
+      grad.addColorStop(0.35,'rgba(255,255,255,.12)');
+      grad.addColorStop(1,'rgba(0,0,0,.15)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      roundedRect(ctx, px+pad, py+pad, w, h, r);
+      ctx.fill();
+
+      if(ghost){
+        ctx.strokeStyle = 'rgba(255,255,255,.35)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        roundedRect(ctx, px+pad, py+pad, w, h, r);
+        ctx.stroke();
+      }
+    }
+
+    function roundedRect(ctx,x,y,w,h,r){
+      ctx.moveTo(x+r,y);
+      ctx.arcTo(x+w,y,x+w,y+h,r);
+      ctx.arcTo(x+w,y+h,x,y+h,r);
+      ctx.arcTo(x,y+h,x,y,r);
+      ctx.arcTo(x,y,x+w,y,r);
+      ctx.closePath();
+    }
+
+    function drawTray(){
+      pieceCanvases.forEach((pc,i)=>{
+        const p = pieces[i];
+        const pctx = pc.getContext('2d');
+        pctx.setTransform(1,0,0,1,0,0);
+        pctx.clearRect(0,0,pc.width,pc.height);
+        if(!p) return;
+        // scale to fit nicely
+        const cell = Math.min((pc.width-20)/p.w, (pc.height-20)/p.h);
+        const offX = (pc.width - p.w*cell)/2;
+        const offY = (pc.height - p.h*cell)/2;
+        pctx.lineJoin = 'round';
+        p.cells.forEach(({x,y})=>{
+          // block gradient
+          const color = p.color;
+          const pad = cell*0.1;
+          const rx = offX + x*cell + pad;
+          const ry = offY + y*cell + pad;
+          const w = cell - pad*2;
+          const h = cell - pad*2;
+          const r = Math.max(4, cell*0.2);
+          // base
+          pctx.fillStyle = color;
+          pctx.beginPath();
+          roundedRect(pctx, rx, ry, w, h, r);
+          pctx.fill();
+          // gloss
+          const grad = pctx.createLinearGradient(rx,ry,rx,ry+h);
+          grad.addColorStop(0,'rgba(255,255,255,.35)');
+          grad.addColorStop(0.35,'rgba(255,255,255,.12)');
+          grad.addColorStop(1,'rgba(0,0,0,.18)');
+          pctx.fillStyle = grad;
+          pctx.beginPath();
+          roundedRect(pctx, rx, ry, w, h, r);
+          pctx.fill();
+        });
+      });
+    }
+
+    // ======= Drag & Drop =======
+    let dragging = null; // {pieceIndex, piece, x, y} in page coords
+    let preview = null;
+
+    function getBoardRect(){
+      const r = boardCanvas.getBoundingClientRect();
+      return r;
+    }
+
+    function cellFromClient(clientX, clientY){
+      const rect = getBoardRect();
+      const x = (clientX - rect.left) / rect.width * boardSize;
+      const y = (clientY - rect.top) / rect.height * boardSize;
+      return { cx: Math.floor(x), cy: Math.floor(y) };
+    }
+
+    function startDragFromTray(clientX, clientY){
+      // Which tray canvas?
+      const tgt = document.elementFromPoint(clientX, clientY);
+      const idx = pieceCanvases.indexOf(tgt);
+      if(idx === -1) return;
+      const piece = pieces[idx];
+      if(!piece) return;
+      dragging = { pieceIndex: idx, piece, clientX, clientY };
+      updatePreview(clientX, clientY);
+    }
+
+    function updatePreview(clientX, clientY){
+      const rect = getBoardRect();
+      const overBoard = clientX>=rect.left && clientX<=rect.right && clientY>=rect.top && clientY<=rect.bottom;
+      preview = null;
+      if(!overBoard || !dragging) {
+        drawBoard(); // no highlight
+        return;
+      }
+      const {cx, cy} = cellFromClient(clientX, clientY);
+      const {piece} = dragging;
+      // Snap top-left so that the piece's origin aligns to cell under finger, but center better:
+      const x0 = cx; const y0 = cy;
+      const valid = canPlace(piece, x0, y0);
+      preview = { x0, y0, cells: piece.cells, valid, color: piece.color };
+      drawBoard(preview);
+    }
+
+    function endDrag(clientX, clientY){
+      if(!dragging){ return; }
+      const { pieceIndex, piece } = dragging;
+      dragging = null;
+
+      const rect = getBoardRect();
+      const overBoard = clientX>=rect.left && clientX<=rect.right && clientY>=rect.top && clientY<=rect.bottom;
+      if(!overBoard){ drawBoard(); return; }
+
+      const {cx, cy} = cellFromClient(clientX, clientY);
+      if(canPlace(piece, cx, cy)){
+        placePiece(piece, cx, cy);
+        pieces[pieceIndex] = null;
+        drawTray();
+        afterPlacement();
+      }
+      drawBoard();
+      preview = null;
+    }
+
+    // Pointer events (covers mouse + touch)
+    function getClientXY(e){
+      if(e.touches && e.touches[0]) return { x:e.touches[0].clientX, y:e.touches[0].clientY };
+      if(e.changedTouches && e.changedTouches[0]) return { x:e.changedTouches[0].clientX, y:e.changedTouches[0].clientY };
+      return { x:e.clientX, y:e.clientY };
+    }
+
+    tray.addEventListener('touchstart', (e)=>{
+      const {x,y} = getClientXY(e);
+      startDragFromTray(x,y);
+    }, {passive:false});
+    tray.addEventListener('mousedown', (e)=>{
+      startDragFromTray(e.clientX, e.clientY);
+    });
+
+    window.addEventListener('touchmove', (e)=>{
+      if(!dragging) return;
+      const {x,y} = getClientXY(e);
+      updatePreview(x,y);
+    }, {passive:false});
+    window.addEventListener('mousemove', (e)=>{
+      if(!dragging) return;
+      updatePreview(e.clientX, e.clientY);
+    });
+
+    window.addEventListener('touchend', (e)=>{
+      const {x,y} = getClientXY(e);
+      endDrag(x,y);
+    });
+    window.addEventListener('mouseup', (e)=>{
+      endDrag(e.clientX, e.clientY);
+    });
+
+    // ======= Game Logic =======
+    function canPlace(piece, x0, y0){
+      for(const {x,y} of piece.cells){
+        const gx = x0 + x, gy = y0 + y;
+        if(gx<0 || gy<0 || gx>=boardSize || gy>=boardSize) return false;
+        if(board[gy][gx]) return false;
+      }
+      return true;
+    }
+
+    function placePiece(piece, x0, y0){
+      let placedCells = 0;
+      piece.cells.forEach(({x,y})=>{
+        const gx = x0 + x, gy = y0 + y;
+        board[gy][gx] = piece.color;
+        placedCells++;
+      });
+      // base score: number of blocks placed
+      updateScore(placedCells);
+      // check clears + combo
+      const comboResult = clearLines();
+      if(comboResult.totalCleared > 0){
+        const { totalCleared, rows, cols } = comboResult;
+        // 100 per line + combo bonus 100 for each extra line
+        const linePoints = totalCleared * 100;
+        const comboBonus = (totalCleared >= 2) ? (totalCleared - 1) * 100 : 0;
+        updateScore(linePoints + comboBonus);
+        showToast(totalCleared >= 2 ? `Combo x${totalCleared}! +${linePoints+comboBonus}` : `+${linePoints}`);
+      }
+    }
+
+    function clearLines(){
+      const fullRows = [];
+      const fullCols = [];
+      for(let y=0;y<boardSize;y++){
+        if(board[y].every(v=>!!v)) fullRows.push(y);
+      }
+      for(let x=0;x<boardSize;x++){
+        let full = true;
+        for(let y=0;y<boardSize;y++){ if(!board[y][x]){ full=false; break; } }
+        if(full) fullCols.push(x);
+      }
+      const cellsToClear = new Set();
+      fullRows.forEach(y=>{
+        for(let x=0;x<boardSize;x++) cellsToClear.add(`${x},${y}`);
+      });
+      fullCols.forEach(x=>{
+        for(let y=0;y<boardSize;y++) cellsToClear.add(`${x},${y}`);
+      });
+
+      // Clear with a tiny visual fade (simple)
+      if(cellsToClear.size>0){
+        cellsToClear.forEach(key=>{
+          const [x,y] = key.split(',').map(Number);
+          board[y][x] = 0;
+        });
+        drawBoard();
+      }
+      return { totalCleared: fullRows.length + fullCols.length, rows: fullRows, cols: fullCols };
+    }
+
+    function afterPlacement(){
+      // If all 3 used, refresh
+      if(pieces.every(p=>p===null)){
+        newTray();
+      }
+      if(isGameOver()){
+        finalScoreEl.textContent = String(score);
+        showGameOver();
+      }
+    }
+
+    function isGameOver(){
+      // If any piece fits anywhere -> not over
+      for(const piece of pieces){
+        if(!piece) continue;
+        for(let y=0;y<boardSize;y++){
+          for(let x=0;x<boardSize;x++){
+            if(canPlace(piece, x, y)) return false;
+          }
+        }
+      }
+      return true;
+    }
+
+    function updateScore(delta){
+      score += delta;
+      scoreEl.textContent = 'Score: ' + score;
+    }
+
+    let toastTimer;
+    function showToast(msg){
+      toast.textContent = msg;
+      toast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(()=> toast.classList.remove('show'), 950);
+    }
+
+    function showGameOver(){
+      gameOverModal.style.display = 'flex';
+    }
+    function hideGameOver(){
+      gameOverModal.style.display = 'none';
+    }
+
+    resetBtn.addEventListener('click', reset);
+    againBtn.addEventListener('click', reset);
+
+    // ======= Init =======
+    reset();
+    resizeBoard();
+  </script>
+</body>
+</html>
